@@ -7,32 +7,32 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Theos
-        uses: Randomblock1/theos-action@main
+      - name: Install Theos
+        run: |
+          set -e
+          export THEOS=$HOME/theos
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          curl -L https://github.com/theos/sdks/archive/master.tar.gz -o /tmp/sdks.tar.gz
+          mkdir -p "$THEOS/sdks"
+          tar xzf /tmp/sdks.tar.gz -C /tmp
+          cp -R /tmp/sdks-master/iPhoneOS*.sdk "$THEOS/sdks/" 2>/dev/null || true
+          ls "$THEOS/sdks"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
 
       - name: Build arm64 + arm64e
-        id: fat
-        continue-on-error: true
         run: |
           set -e
           make clean || true
           make package ARCHS="arm64 arm64e" FINALPACKAGE=1 DEBUG=0
 
-      - name: Fallback arm64 only
-        if: steps.fat.outcome == 'failure'
-        run: |
-          set -e
-          make clean || true
-          make package ARCHS="arm64" FINALPACKAGE=1 DEBUG=0
-
       - name: Show architecture
         run: |
-          find . -name '*.dylib' -not -path './.git/*' -exec echo {} \; -exec $(dirname $(which clang))/llvm-lipo -info {} \; 2>/dev/null || true
-          find . -name '*.dylib' -not -path './.git/*' -exec echo {} \; -exec file {} \;
+          find . -name '*.dylib' -not -path './.git/*' -exec echo {} \; -exec lipo -info {} \;
+          find packages -name '*.deb' -exec ls -la {} \;
 
       - uses: actions/upload-artifact@v4
         with:

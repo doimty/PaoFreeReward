@@ -82,7 +82,8 @@ static void PRPollAndGrant(id vc, int attempt) {
     @autoreleasepool {
         Ivar iv = PRFindIvar(object_getClass(vc), "_adModel");
         if (iv) {
-            id model = *(id *)((char *)(__bridge void *)vc + ivar_getOffset(iv));
+            void **slot = (void **)((char *)(__bridge void *)vc + ivar_getOffset(iv));
+            id model = (__bridge id)*slot;
             if (model) {
                 @try {
                     NSString *adId = [(TGGDTAdBaseModel *)model adId];
