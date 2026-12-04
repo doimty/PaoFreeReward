@@ -8,6 +8,7 @@
 //   服务端按 aid 校验，奖励正常入账、抽奖次数正常扣减。
 
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dispatch/dispatch.h>
@@ -59,6 +60,18 @@ static NSDictionary *PRBuildRewardDict(long long aid, long long adIndex) {
 #define PR_POLL_INTERVAL_MS 80   // adId 轮询间隔
 #define PR_POLL_MAX_TRIES   50   // 最多等 4 秒
 #define PR_CLOSE_DELAY_MS   250  // 发奖后关闭广告页的延迟
+#define PR_GRANT_COOLDOWN_S 3.0  // 两次发奖最小间隔，防止 关闭→重载→再发奖 循环
+
+static const void *kPRHandledKey = &kPRHandledKey;
+static CFAbsoluteTime gLastGrant = 0;
+
+// 只处理真正挂在窗口上的广告页（SDK 预加载 / 后台实例不处理）
+// 若目标类不是 UIViewController 子类，无法判断，按已显示处理
+static BOOL PRIsOnScreen(id vc) {
+    if (![vc isKindOfClass:[UIViewController class]]) return YES;
+    UIViewController *v = (UIViewController *)vc;
+    return v.isViewLoaded && v.view.window != nil;
+}
 
 static void PRCloseAd(id vc) {
     @try {
@@ -75,6 +88,14 @@ static void PRCloseAd(id vc) {
 static void PRPollAndGrant(id vc, int attempt) {
     if (attempt > PR_POLL_MAX_TRIES) {
         NSLog(@"[PaoFreeReward] gave up waiting for adId");
+        return;
+    }
+
+    if (!PRIsOnScreen(vc)) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(PR_POLL_INTERVAL_MS * NSEC_PER_MSEC)),
+                       dispatch_get_main_queue(), ^{
+                           PRPollAndGrant(vc, attempt + 1);
+                       });
         return;
     }
 
@@ -96,6 +117,12 @@ static void PRPollAndGrant(id vc, int attempt) {
     }
 
     if (aid > 0) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now - gLastGrant < PR_GRANT_COOLDOWN_S) {
+            NSLog(@"[PaoFreeReward] skip: cooldown (aid=%lld)", aid);
+            return;
+        }
+        gLastGrant = now;
         @try {
             NSDictionary *d = PRBuildRewardDict(aid, 0);
             [(TGGDTHippyRewardVideoViewController *)vc rewardAd_onUserEarnedReward:d];
@@ -124,6 +151,9 @@ static void PRCreateDynamicRootView(id self, SEL _cmd, id completion) {
     if (gOrigCreateDynamicRootView) {
         ((void (*)(id, SEL, id))gOrigCreateDynamicRootView)(self, _cmd, completion);
     }
+    // 每个广告页实例只处理一次（createDynamicRootView 可能被多次调用）
+    if (objc_getAssociatedObject(self, kPRHandledKey)) return;
+    objc_setAssociatedObject(self, kPRHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 广告页创建后开始轮询 adId
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_MSEC)),
                    dispatch_get_main_queue(), ^{
