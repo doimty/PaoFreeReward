@@ -7,48 +7,27 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Theos
-        run: |
-          set -e
-          export THEOS=$HOME/theos
-          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
-          curl -L https://github.com/theos/sdks/archive/master.tar.gz -o /tmp/sdks.tar.gz
-          mkdir -p "$THEOS/sdks"
-          tar xzf /tmp/sdks.tar.gz -C /tmp
-          cp -R /tmp/sdks-master/iPhoneOS*.sdk "$THEOS/sdks/" 2>/dev/null || true
-          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+      - name: Setup Theos
+        uses: Randomblock1/theos-action@main
 
-      - name: Install ldid
+      - name: Build package
         run: |
           set -e
-          brew install ldid 2>/dev/null || {
-            git clone --depth 1 https://github.com/ProcursusTeam/ldid.git /tmp/ldid-src
-            cd /tmp/ldid-src
-            git submodule update --init --depth 1
-            make -j"$(sysctl -n hw.ncpu)" CXXFLAGS="-O2 -stdlib=libc++ -std=c++17"
-            sudo install -m755 ./ldid /usr/local/bin/ldid
-          }
-          which ldid && ldid -v 2>&1 | head -3 || true
-
-      - name: Build arm64 + arm64e
-        run: |
-          set -e
-          export THEOS=$HOME/theos
           make clean || true
-          make package ARCHS="arm64 arm64e" FINALPACKAGE=1 DEBUG=0
+          make package FINALPACKAGE=1
 
-      - name: Show architecture
+      - name: Collect deb
         run: |
-          set -e
-          find . -name '*.dylib' -not -path './.git/*' -exec echo {} \; -exec lipo -info {} \;
-          find packages -name '*.deb' -exec ls -la {} \;
+          mkdir -p out
+          find . -name '*.deb' -exec cp {} out/ \;
+          ls -la out/
 
       - uses: actions/upload-artifact@v4
         with:
           name: paofreereward-deb
-          path: packages/*.deb
+          path: out/*.deb
           if-no-files-found: error
