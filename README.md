@@ -65,7 +65,48 @@ make package FINALPACKAGE=1 DEBUG=0
 
 ## 已知边界
 
-- 仅覆盖「DK / Hippy 动态广告页」这一路；其他广告位（开屏、插屏）不处理。
-- 依赖 `TGGDTHippyRewardVideoViewController` 类名与 `_adModel` ivar 名，
-  游戏大版本更新后可能失效。失效表现为广告页正常播放、不自动关闭，不会崩溃。
-- 120Hz 解锁不在本插件范围内。
+- 覆盖开屏、插屏、原生信息流，以及两套激励页；`TGGDTTGRewardAdImp` 与
+  `TGGDTUnifiedNativeRewardAdImp` 仅记录日志，不改变行为。
+- 旧版激励页（`TGGDTRewardVideoViewController`）只关闭不发奖：该实现未暴露
+  奖励回调，伪造未知协议的风险高于收益。
+- 依赖以下类名与 selector，游戏大版本更新后可能失效。失效表现为广告照常展示、
+  不自动关闭，不会崩溃：
+
+  | 广告位 | 类 | selector |
+  |---|---|---|
+  | 激励(Hippy) | `TGGDTHippyRewardVideoViewController` | `viewDidAppear:` |
+  | 开屏 | `TGGDTSplashViewController` | `viewDidAppear:` |
+  | 插屏 | `TGGDTUnifiedInterstitialAdImp` | `presentAdFromRootViewController:` |
+  | 原生 | `TGGDTUnifiedNativeAdViewImp` | `registerDataObject:clickableViews:` |
+  | 激励(旧版) | `TGGDTRewardVideoViewController` | `viewDidAppear:` |
+
+## 广告位开关
+
+每个广告位可单独关闭。写入 `com.doimty.paofreereward` 域，缺省全开：
+
+| 键 | 缺省 | 作用 |
+|---|---|---|
+| `Enable` | `YES` | 总开关，关闭后不安装任何 hook |
+| `Reward` | `YES` | 激励视频（Hippy）发奖 + 关闭 |
+| `RewardLegacy` | `YES` | 旧版激励页秒关 |
+| `Splash` | `YES` | 开屏关闭 |
+| `Interstitial` | `YES` | 插屏拦截 |
+| `Native` | `YES` | 原生信息流不渲染 |
+
+```bash
+# 例：只关开屏
+cfprefsd_pid=$(pgrep cfprefsd | head -1)
+defaults write /var/mobile/Library/Preferences/com.doimty.paofreereward.plist Splash -bool false
+kill -9 $cfprefsd_pid
+```
+
+## 日志
+
+运行时写到游戏沙盒：
+
+```
+/var/mobile/Containers/Data/Application/<UUID>/Documents/paofreereward.log
+```
+
+每行带毫秒时间戳，记录各广告位的实际触发情况。定位不到广告位时先看这个文件。
+
