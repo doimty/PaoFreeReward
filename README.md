@@ -32,10 +32,11 @@ Id = e => e?.extendInfo?.baseInfo?.adId || ""
 把 deb 解包，取 `Library/MobileSubstrate/DynamicLibraries/PaoFreeReward.dylib`
 注入 `BreezeGame.app`。
 
-### 通过 dpkg（RootHide / rootless）
+### 通过 dpkg（rootful / roothide）
 
-包内为 rootful 布局（`/Library/MobileSubstrate/DynamicLibraries/`），
-RootHide / rootless 由安装器映射，不要手动改包内路径。
+包内为 rootful 布局（`/Library/MobileSubstrate/DynamicLibraries/`）。
+roothide 与 rootful 布局一致，无需改包内路径；只有 rootless 才需要 `/var/jb` 前缀，
+本包不提供 rootless 变体。
 
 ```bash
 scp com.doimty.paofreereward_1.1.1_iphoneos-arm64e.deb root:/tmp/
