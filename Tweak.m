@@ -20,6 +20,8 @@
 #define PRLog(...) do {} while (0)
 #endif
 
+#define PR_VERSION @"1.0.3"
+
 #pragma mark - 私有接口
 
 @interface TGGDTAdBaseModel : NSObject
@@ -30,7 +32,39 @@
 - (void)createDynamicRootViewCompletion:(id)completion;
 - (void)rewardAd_onUserEarnedReward:(NSDictionary *)dict;
 - (void)rewardAd_closeRewardAd:(NSDictionary *)dict;
+// 由游戏 SDK 暴露的属性 getter（已确认存在）
+- (NSInteger)adIndex;
+- (BOOL)hasRewarded;
+- (double)currentVideoTime;
 @end
+
+// 若 SDK 版本变化导致 getter 不存在，回落到默认值而不是崩溃
+static NSInteger PRGetAdIndex(id vc) {
+    @try {
+        if ([vc respondsToSelector:@selector(adIndex)]) {
+            return [(TGGDTHippyRewardVideoViewController *)vc adIndex];
+        }
+    } @catch (NSException *e) {}
+    return 0;
+}
+
+static BOOL PRGetHasRewarded(id vc) {
+    @try {
+        if ([vc respondsToSelector:@selector(hasRewarded)]) {
+            return [(TGGDTHippyRewardVideoViewController *)vc hasRewarded];
+        }
+    } @catch (NSException *e) {}
+    return NO;
+}
+
+static double PRGetCurrentVideoTime(id vc) {
+    @try {
+        if ([vc respondsToSelector:@selector(currentVideoTime)]) {
+            return [(TGGDTHippyRewardVideoViewController *)vc currentVideoTime];
+        }
+    } @catch (NSException *e) {}
+    return 0;
+}
 
 #pragma mark - 工具
 
@@ -44,10 +78,11 @@ static Ivar PRFindIvar(Class cls, const char *name) {
     return NULL;
 }
 
-static NSDictionary *PRBuildRewardDict(long long aid, long long adIndex) {
+static NSDictionary *PRBuildRewardDict(long long aid, NSInteger adIndex) {
     NSMutableDictionary *params = [NSMutableDictionary dictionary];
     params[@"adIndex"] = @(adIndex);
     params[@"aid"] = @(aid);
+    // 该 VC 未暴露 again/stage 相关 getter，仅普通奖励路径，保持 0
     params[@"isAgainReward"] = @(0);
     params[@"type"] = @(0);
 
@@ -55,8 +90,10 @@ static NSDictionary *PRBuildRewardDict(long long aid, long long adIndex) {
     d[@"againRewardEnabled"] = @(0);
     d[@"isDirectUnlocked"] = @(1);
     d[@"params"] = params;
+    // report_trigger_type: 0 = DEFAULT（非点击触发），1 = CLICK。
+    // 本插件不模拟点击，必须填 0，与「未点击」的事实一致。
     d[@"reportParams"] =
-        @"{\"trigger_infos\":[{\"earn_reward_type\":0,\"report_trigger_type\":1,\"is_double_reward\":false}]}";
+        @"{\"trigger_infos\":[{\"earn_reward_type\":0,\"report_trigger_type\":0,\"is_double_reward\":false}]}";
     d[@"rewardStage"] = @(1);
     d[@"stageRewardType"] = @(0);
     return d;
@@ -85,8 +122,12 @@ static BOOL PRIsOnScreen(id vc) {
 static void PRCloseAd(id vc) {
     @try {
         NSMutableDictionary *cd = [NSMutableDictionary dictionary];
-        cd[@"isPlayEnd"] = @(1);
-        cd[@"playTime"] = @(0);
+        // 与 SDK 真实调用一致：isPlayEnd 恒为 0。
+        // 传 1 意为「视频已播完」，会触发 GDT 的播放完成第三方监测
+        // （reportVideoPlayThirdPartyMonitorUrlsWithPlayTime:），
+        // 即伪造播放完成事件，与本插件「跳过观看」的目的不符。
+        cd[@"isPlayEnd"] = @(0);
+        cd[@"playTime"] = @(PRGetCurrentVideoTime(vc));
         [(TGGDTHippyRewardVideoViewController *)vc rewardAd_closeRewardAd:cd];
         PRLog(@"[PaoFreeReward] ad closed");
     } @catch (NSException *e) {
@@ -128,22 +169,31 @@ static void PRScheduleNext(id vc, int attempt) {
 
 static void PRPollAndGrant(id vc, int attempt) {
     if (attempt > PR_POLL_MAX_TRIES) {
-        NSLog(@"[PaoFreeReward] gave up waiting for adId");
+        PRLog(@"[PaoFreeReward] gave up waiting for adId");
         return;
     }
     if (!PRIsOnScreen(vc)) { PRScheduleNext(vc, attempt); return; }
+
+    // SDK 已自行发奖（用户真的看完/点了广告）就不再重复投递
+    if (PRGetHasRewarded(vc)) {
+        PRLog(@"[PaoFreeReward] already rewarded by SDK, skip");
+        return;
+    }
 
     long long aid = PRReadAdId(vc);
     if (aid <= 0) { PRScheduleNext(vc, attempt); return; }
 
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - gLastGrant < PR_GRANT_COOLDOWN_S) {
-        PRLog(@"[PaoFreeReward] skip: cooldown (aid=%lld)", aid);
+        PRLog(@"[PaoFreeReward] cooldown, retry later (aid=%lld)", aid);
+        // 必须续接轮询：PRStart 已用 associated object 标记该实例，
+        // 直接 return 会让这条链永久断开，广告页既不发放也不关闭。
+        PRScheduleNext(vc, attempt);
         return;
     }
     gLastGrant = now;
     @try {
-        NSDictionary *d = PRBuildRewardDict(aid, 0);
+        NSDictionary *d = PRBuildRewardDict(aid, PRGetAdIndex(vc));
         [(TGGDTHippyRewardVideoViewController *)vc rewardAd_onUserEarnedReward:d];
         PRLog(@"[PaoFreeReward] reward granted aid=%lld (attempt %d)", aid, attempt);
         __weak id weakVc = vc;
@@ -231,6 +281,6 @@ static void PRInit(void) {
             NSLog(@"[PaoFreeReward] target method not found");
             return;
         }
-        NSLog(@"[PaoFreeReward] installed (%s)", viaAppear ? "viewDidAppear" : "create+poll");
+        NSLog(@"[PaoFreeReward] %@ installed (%s)", PR_VERSION, viaAppear ? "viewDidAppear" : "create+poll");
     }
 }
