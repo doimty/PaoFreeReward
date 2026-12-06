@@ -494,10 +494,10 @@ static IMP gNativeOrigRegister = NULL;
 
 static void PRNativeRegister(id self, SEL _cmd, id dataObject, id clickableViews) {
     PRFileLog(@"native: register requested");
-    if (!PRSwitch(@"Native", YES)) {
-        if (gNativeOrigRegister) ((void (*)(id, SEL, id, id))gNativeOrigRegister)(self, _cmd, dataObject, clickableViews);
-        return;
-    }
+    // 与其它广告位一致：先放行原实现，再做隐藏。
+    // 注意：原实现会先执行，广告视图可能短暂可见，之后才被隐藏。
+    if (gNativeOrigRegister) ((void (*)(id, SEL, id, id))gNativeOrigRegister)(self, _cmd, dataObject, clickableViews);
+    if (!PRSwitch(@"Native", YES)) return;
     id host = PRGetObjectIvar(self, "_unifiedNativeAdView");
     if (!host) host = PRGetObjectIvar(self, "unifiedNativeAdView");
     if (!host) host = PRGetObjectIvar(self, "_unifiedNativeRewardAdView");
