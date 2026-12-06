@@ -34,9 +34,12 @@ Id = e => e?.extendInfo?.baseInfo?.adId || ""
 
 ### 通过 dpkg（RootHide / rootless）
 
+包内为 rootful 布局（`/Library/MobileSubstrate/DynamicLibraries/`），
+RootHide / rootless 由安装器映射，不要手动改包内路径。
+
 ```bash
-scp com.doimty.paofreereward_1.0.3_iphoneos-arm64e.deb root:/tmp/
-ssh root '/var/jb/usr/bin/dpkg -i /tmp/com.doimty.paofreereward_1.0.3_iphoneos-arm64e.deb'
+scp com.doimty.paofreereward_1.1.1_iphoneos-arm64e.deb root:/tmp/
+ssh root '/var/jb/usr/bin/dpkg -i /tmp/com.doimty.paofreereward_1.1.1_iphoneos-arm64e.deb'
 ```
 
 ## 使用
@@ -86,18 +89,34 @@ make package FINALPACKAGE=1 DEBUG=0
 
 | 键 | 缺省 | 作用 |
 |---|---|---|
-| `Enable` | `YES` | 总开关，关闭后不安装任何 hook |
+| `Enable` | `YES` | 总开关，仅在插件初始化时读取一次，改动需重启游戏 |
 | `Reward` | `YES` | 激励视频（Hippy）发奖 + 关闭 |
 | `RewardLegacy` | `YES` | 旧版激励页秒关 |
 | `Splash` | `YES` | 开屏关闭 |
-| `Interstitial` | `YES` | 插屏拦截 |
+| `Interstitial` | `YES` | 插屏出现后立即关闭（走 SDK 的 closeButtonClicked，保留回调链） |
 | `Native` | `YES` | 原生信息流不渲染 |
+| `Log` | `YES` | 文件日志开关 |
+
+配置有两个通道，**优先读宿主沙盒内的文件**（不依赖偏好域是否可读）：
+
+```
+/var/mobile/Containers/Data/Application/<UUID>/Documents/paofreereward.plist
+```
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Splash</key><false/>
+</dict></plist>
+```
+
+文件不存在或类型不是布尔时，回落到偏好域；两处都无效则用缺省值（全开）。
+`Enable` 只在插件初始化时读一次，其余开关在每次触发时读取。
 
 ```bash
-# 例：只关开屏
-cfprefsd_pid=$(pgrep cfprefsd | head -1)
+# 偏好域通道（需要 cfprefsd 重载）
 defaults write /var/mobile/Library/Preferences/com.doimty.paofreereward.plist Splash -bool false
-kill -9 $cfprefsd_pid
+killall -9 cfprefsd
 ```
 
 ## 日志
@@ -108,5 +127,14 @@ kill -9 $cfprefsd_pid
 /var/mobile/Containers/Data/Application/<UUID>/Documents/paofreereward.log
 ```
 
-每行带毫秒时间戳，记录各广告位的实际触发情况。定位不到广告位时先看这个文件。
+每行带毫秒时间戳，记录各广告位的实际触发、安装数与跳过原因：
+
+```
+install Reward(hippy): ok
+install Splash: ok
+skip: InterstitialVC: signature mismatch on viewDidAppear: (ret=v args)
+installed=6 skipped=2 reasons=...
+```
+
+超过 256 KB 自动轮转为 `paofreereward.log.1`。`Log` 开关可整体关闭。
 

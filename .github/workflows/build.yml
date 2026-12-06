@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [ main, master, 'review/**' ]
+    branches: [ main, master, 'review/**', 'feat/**' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -19,13 +19,64 @@ jobs:
       - name: Build
         run: make package FINALPACKAGE=1 DEBUG=0
 
-      - name: Show dylib arch
+      - name: Verify package
+        shell: bash
         run: |
-          find packages -name '*.deb' -exec echo {} \;
-          ls -la .theos/obj/debug/*.dylib 2>/dev/null || true
-          for f in .theos/obj/*/*.dylib; do
-            [ -f "$f" ] && echo "--- $f" && (lipo -info "$f" || file "$f")
+          set -euo pipefail
+          shopt -s nullglob
+          debs=(packages/*.deb)
+          if [ ${#debs[@]} -ne 1 ]; then
+            echo "expected exactly 1 deb, got ${#debs[@]}"; ls -la packages || true; exit 1
+          fi
+          DEB="${debs[0]}"
+          echo "== deb: $DEB =="
+
+          echo "== control =="
+          dpkg-deb -I "$DEB"
+
+          PKG=$(dpkg-deb -f "$DEB" Package)
+          VER=$(dpkg-deb -f "$DEB" Version)
+          ARCH=$(dpkg-deb -f "$DEB" Architecture)
+          DEP=$(dpkg-deb -f "$DEB" Depends)
+
+          [ "$PKG" = "com.doimty.paofreereward" ] || { echo "bad Package: $PKG"; exit 1; }
+          [ "$ARCH" = "iphoneos-arm64e" ] || { echo "bad Architecture: $ARCH"; exit 1; }
+          case "$DEP" in *mobilesubstrate*|*ellekit*) ;; *) echo "bad Depends: $DEP"; exit 1;; esac
+
+          # control 版本必须与源码 PR_VERSION 一致
+          SRC_VER=$(sed -n 's/^#define PR_VERSION @"\(.*\)"/\1/p' Tweak.m)
+          [ "$VER" = "$SRC_VER" ] || { echo "version mismatch: control=$VER source=$SRC_VER"; exit 1; }
+
+          echo "== contents =="
+          dpkg-deb -c "$DEB"
+
+          # 包内必须是 rootful 布局
+          dpkg-deb -c "$DEB" | grep -q 'Library/MobileSubstrate/DynamicLibraries/PaoFreeReward.dylib' \
+            || { echo "dylib not at rootful path"; exit 1; }
+
+          # 属主必须是 0/0（numeric，避免 tar uname 为空导致误判）
+          OWNERS=$(dpkg-deb --fsys-tarfile "$DEB" | tar tvf - --numeric-owner | awk '{print $2}' | sort -u)
+          echo "owners: $OWNERS"
+          [ "$OWNERS" = "0/0" ] || { echo "bad ownership: $OWNERS"; exit 1; }
+
+          rm -rf /tmp/verify && mkdir -p /tmp/verify
+          dpkg-deb -x "$DEB" /tmp/verify
+          DYLIB=$(find /tmp/verify -name '*.dylib' | head -1)
+          [ -n "$DYLIB" ] || { echo "no dylib extracted"; exit 1; }
+          echo "== dylib: $DYLIB =="
+          file "$DYLIB"
+          lipo -info "$DYLIB" || true
+
+          # 切片必须是 arm64（cpusubtype=0），与 BreezeGame 主二进制一致
+          file "$DYLIB" | grep -q 'arm64' || { echo "dylib is not arm64"; exit 1; }
+
+          # 关键 hook 选择器必须真实进入二进制
+          for s in splashViewDismissAnimated: closeButtonClicked \
+                   registerDataObject:clickableViews: presentAdFromRootViewController: \
+                   closeStyleDefaultWithPlayTime: showAdFromRootViewController:; do
+            strings "$DYLIB" | grep -qF "$s" || { echo "missing selector in dylib: $s"; exit 1; }
           done
+          echo "verify: OK"
 
       - uses: actions/upload-artifact@v4
         with:
